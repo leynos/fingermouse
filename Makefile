@@ -17,20 +17,26 @@ CLIPPY_FLAGS ?= --all-targets --all-features -- -D warnings
 MDLINT ?= markdownlint-cli2
 NIXIE ?= nixie
 WHITAKER ?= whitaker
+# Every uv call goes through the vendored helper, which cleans the environment,
+# uses the global uv cache, runs offline first and goes online at most once. See
+# https://github.com/leynos/shared-actions/tree/main/uv_gate for the contract.
+# Called directly: typos-config-builder at a release tag, which the spelling
+# baseline requires.
+UV_GATE ?= python3 scripts/uv_gate.py
 UV ?= uv
-UV_ENV = UV_CACHE_DIR=.uv-cache UV_TOOL_DIR=.uv-tools
+# The helper finds uv on PATH, so a caller's UV=/path/to/uv is honoured by putting
+# that uv's directory first on PATH for every recipe.
+export PATH := $(if $(findstring /,$(UV)),$(patsubst %/,%,$(dir $(UV))):)$(PATH)
 
 # The CV-005 CodeScene contracts live in shared-actions and run from a full
 # commit, so a fix is a pin bump. `.github/cv005.toml` holds this repository's
 # only parameters.
 CV005_CONTRACTS_REF ?= 88977798a5c3bae1549afb99642529488c665276
-CV005_CONTRACTS = $(UV_ENV) $(UV) tool run --python 3.13 \
-	--from 'git+https://github.com/leynos/shared-actions@$(CV005_CONTRACTS_REF)\#subdirectory=packages/cv005-contracts' \
-	cv005-contracts
+CV005_CONTRACTS = $(UV_GATE) tool --python 3.13 --from 'git+https://github.com/leynos/shared-actions@$(CV005_CONTRACTS_REF)\#subdirectory=packages/cv005-contracts' -- cv005-contracts
 
 RUFF_VERSION ?= 0.15.12
 TYPOS_CONFIG_BUILDER_VERSION ?= v0.1.4
-TYPOS_CONFIG_BUILDER = $(UV_ENV) $(UV) tool run --python 3.14 --from \
+TYPOS_CONFIG_BUILDER = $(UV) tool run --python 3.14 --from \
 	"git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" \
 	typos-config-builder
 WORKFLOW_CONTRACTS = tests/workflow_contracts
@@ -62,12 +68,11 @@ target/%/$(APP): ## Build binary in debug or release mode
 # owns. Add a new Python directory to INTERROGATE_TARGETS. No `--python` pin: a
 # managed interpreter would be downloaded, and a PyO3 build could link it.
 INTERROGATE_VERSION ?= 1.7.0
-INTERROGATE_TARGETS ?= tests
+INTERROGATE_TARGETS ?= tests scripts
 # Level 2 prints a MISSED row per undocumented definition, which the
 # `interrogate` target fails on: the rounded percentage alone passes a lone gap.
 INTERROGATE_FLAGS ?= -vv --fail-under 100
-INTERROGATE = $(UV) tool run \
-	--from 'interrogate==$(INTERROGATE_VERSION)' interrogate
+INTERROGATE = $(UV_GATE) tool --from 'interrogate==$(INTERROGATE_VERSION)' -- interrogate
 
 # Interrogate rounds its percentage to one decimal, so `--fail-under 100` alone
 # passes a lone gap in a large repository; fail on any MISSED row as well.
@@ -109,14 +114,9 @@ spelling: ## Enforce en-GB-oxendict spelling in prose
 
 workflow-contracts: ## Check the CV-005 CodeScene workflow contract
 	$(CV005_CONTRACTS) check --repository .
-	$(UV_ENV) $(UV) tool run ruff@$(RUFF_VERSION) format --isolated \
-		--target-version py313 --check $(WORKFLOW_CONTRACTS)
-	$(UV_ENV) $(UV) tool run ruff@$(RUFF_VERSION) check --isolated \
-		--target-version py313 $(WORKFLOW_CONTRACTS)
-	PYTHONDONTWRITEBYTECODE=1 $(UV_ENV) $(UV) run --no-project --python 3.13 \
-		--with pytest==9.0.2 --with pyyaml==6.0.3 \
-		python -m pytest $(WORKFLOW_CONTRACTS) \
-		-c /dev/null --rootdir=. -p no:cacheprovider
+	$(UV_GATE) tool --from ruff@$(RUFF_VERSION) -- ruff format --isolated --target-version py313 --check $(WORKFLOW_CONTRACTS)
+	$(UV_GATE) tool --from ruff@$(RUFF_VERSION) -- ruff check --isolated --target-version py313 $(WORKFLOW_CONTRACTS)
+	PYTHONDONTWRITEBYTECODE=1 $(UV_GATE) tool --python 3.13 --from 'pytest==9.0.2' --with 'pyyaml==6.0.3' -- pytest $(WORKFLOW_CONTRACTS) -c /dev/null --rootdir=. -p no:cacheprovider
 
 nixie: ## Validate Mermaid diagrams
 	$(NIXIE) --no-sandbox
